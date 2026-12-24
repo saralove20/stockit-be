@@ -1,6 +1,6 @@
 spring:
   application:
-    name: spring_fullstack
+    name: stockit-be
 
   datasource:
     driver-class-name: org.mariadb.jdbc.Driver
