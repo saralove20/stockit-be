@@ -1,7 +1,5 @@
 package org.example.stockitbe.hq.circularbuyer.model;
 
-import com.fasterxml.jackson.annotation.JsonAlias;
-import com.fasterxml.jackson.annotation.JsonGetter;
 import jakarta.validation.constraints.NotBlank;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -22,7 +20,6 @@ public class CircularBuyerDto {
         private String companyName;
         @NotBlank
         private String industryGroup;
-        @JsonAlias("productTypes")
         private List<String> factoryProduct;
         private String description;
         @NotBlank
@@ -59,7 +56,6 @@ public class CircularBuyerDto {
     public static class UpdateReq {
         private String companyName;
         private String industryGroup;
-        @JsonAlias("productTypes")
         private List<String> factoryProduct;
         private String description;
         private String primaryMaterialFit;
@@ -85,12 +81,6 @@ public class CircularBuyerDto {
         private String phone;
         private String address;
         private String partnerType;
-
-        // FE 구버전 호환 alias (2단계 전환 중 임시 유지).
-        @JsonGetter("productTypes")
-        public List<String> legacyProductTypes() {
-            return factoryProduct;
-        }
 
         public static ListRes from(CircularBuyer v) {
             return ListRes.builder()
@@ -190,12 +180,6 @@ public class CircularBuyerDto {
         private String partnerType;
         private Date createdAt;
         private Date updatedAt;
-
-        // FE 구버전 호환 alias (2단계 전환 중 임시 유지).
-        @JsonGetter("productTypes")
-        public List<String> legacyProductTypes() {
-            return factoryProduct;
-        }
 
         public static DetailRes from(CircularBuyer v) {
             return DetailRes.builder()
