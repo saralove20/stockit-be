@@ -144,7 +144,7 @@
 | `src/main/java/org/example/stockitbe/warehouse` | 물류창고 도메인: 창고 재고, 창고 입고, 창고 출고, 물류 대시보드 |
 | `src/main/java/org/example/stockitbe/notification` | SSE 기반 실시간 알림, 알림 저장, 미읽음 카운트, 읽음 처리 |
 | `src/main/resources` | 프로필별 설정, SQL seed/migration, ShedLock 테이블, Spring Batch 관련 리소스 |
-| `CICD` | Dockerfile, docker-compose, Kubernetes manifest 등 배포 인프라 설정 |
+| `CICD` | Dockerfile, docker-compose, Kubernetes manifest 등 배포 인프라 설정 (현재 미사용 · 참고용) |
 | `docs` | 코딩 규칙, 테이블 스키마, 도메인별 설계/구현 문서 |
 
 ---
@@ -183,6 +183,8 @@
 ---
 
 ## 🚀 CI/CD Pipeline
+
+> **현재 미사용 · 참고용**: 팀 프로젝트 당시의 배포 구조입니다. 대상 클러스터가 없어 동작하지 않으며, `Jenkinsfile`과 `CICD/`는 참고용으로 보존합니다.
 
 | 단계 | 내용 |
 | :--- | :--- |

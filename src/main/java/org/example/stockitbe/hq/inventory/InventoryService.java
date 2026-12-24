@@ -15,13 +15,9 @@ import org.example.stockitbe.hq.inventory.model.Inventory;
 import org.example.stockitbe.hq.inventory.model.InventoryCandidateCondition;
 import org.example.stockitbe.hq.inventory.model.InventoryDto;
 import org.example.stockitbe.hq.inventory.model.InventoryStatus;
-import org.example.stockitbe.hq.product.MaterialRepository;
 import org.example.stockitbe.hq.product.ProductMasterRepository;
 import org.example.stockitbe.hq.product.ProductSkuRepository;
-import org.example.stockitbe.hq.product.model.ProductMaterialComposition;
-import org.example.stockitbe.hq.product.model.Material;
 import org.example.stockitbe.hq.product.model.ProductMaster;
-import org.example.stockitbe.hq.product.model.ProductMaterialType;
 import org.example.stockitbe.hq.product.model.ProductSku;
 // Phase 2 알림 트리거 — 순환재고 후보 + 매장/창고 재고 부족·품절 알림 발행
 import org.example.stockitbe.notification.event.NotificationEvent;
@@ -50,7 +46,6 @@ public class InventoryService {
     private final CircularMaterialPricePolicyRepository circularMaterialPricePolicyRepository;
     private final ProductSkuRepository productSkuRepository;
     private final ProductMasterRepository productMasterRepository;
-    private final MaterialRepository materialRepository;
     private final CategoryRepository categoryRepository;
     private final InfrastructureRepository infrastructureRepository;
     // Phase 2 — Spring ApplicationEvent 발행자. 알림 도메인이 직접 의존하지 않도록 이벤트 패턴 사용
@@ -73,24 +68,6 @@ public class InventoryService {
             Map.entry("미니스커트", 0.200d), Map.entry("롱스커트", 0.350d), Map.entry("패딩", 0.800d),
             Map.entry("후드집업", 0.455d), Map.entry("자켓", 0.490d), Map.entry("가디건", 0.300d)
     );
-    private static final Map<String, String> MATERIAL_NAME_KO_MAP = Map.of(
-            "COTTON", "면",
-            "WOOL", "울",
-            "CASHMERE", "캐시미어",
-            "SILK", "실크",
-            "LINEN", "린넨",
-            "POLYESTER", "폴리에스터",
-            "ACRYLIC", "아크릴",
-            "POLYAMIDE", "나일론",
-            "ELASTANE", "스판덱스",
-            MAT_BLEND, "혼방"
-    );
-
-
-    private static final long CIRCULAR_INVENTORY_CACHE_TTL_MS = 15_000L;
-    private final Map<String, CircularInventoryCacheEntry> circularInventoryCache = new java.util.concurrent.ConcurrentHashMap<>();
-
-    private record CircularInventoryCacheEntry(long createdAtMillis, List<InventoryDto.CircularInventoryRes> rows) {}
 
     // 전사 재고 불균형 SKU를 계산해 반환한다.
     // 창고별 SKU 가용재고를 CTE로 집계한 뒤 부족 창고가 1개 이상인 SKU만 반환한다.
@@ -718,66 +695,6 @@ public class InventoryService {
         );
     }
 
-    // 순환재고 페이지 응답 객체를 생성한다.
-    private String buildCircularInventoryCacheKey(Sort sortSpec,
-                                                  String keyword,
-                                                  Set<String> warehouseCodes,
-                                                  String materialGroup,
-                                                  String materialName,
-                                                  int minRatio) {
-        String sortValue = sortSpec.stream()
-                .map(order -> order.getProperty() + ":" + order.getDirection().name())
-                .collect(Collectors.joining("|"));
-        String warehouseValue = warehouseCodes == null
-                ? ""
-                : warehouseCodes.stream().sorted().collect(Collectors.joining(","));
-        return String.join("||",
-                sortValue,
-                safeText(keyword),
-                warehouseValue,
-                safeText(materialGroup),
-                safeText(materialName),
-                String.valueOf(minRatio)
-        );
-    }
-
-    private List<InventoryDto.CircularInventoryRes> getCachedCircularInventoryRows(String key) {
-        if (key == null || key.isBlank()) return null;
-        CircularInventoryCacheEntry entry = circularInventoryCache.get(key);
-        if (entry == null) return null;
-        long now = System.currentTimeMillis();
-        if (now - entry.createdAtMillis > CIRCULAR_INVENTORY_CACHE_TTL_MS) {
-            circularInventoryCache.remove(key);
-            return null;
-        }
-        return entry.rows;
-    }
-
-    private void putCircularInventoryCache(String key, List<InventoryDto.CircularInventoryRes> rows) {
-        if (key == null || key.isBlank()) return;
-        circularInventoryCache.put(key, new CircularInventoryCacheEntry(System.currentTimeMillis(), rows));
-    }
-
-    private InventoryDto.CircularInventoryPageRes buildCircularInventoryPage(List<InventoryDto.CircularInventoryRes> rows,
-                                                                             int page,
-                                                                             int size,
-                                                                             int totalElements) {
-        int from = Math.min(page * size, totalElements);
-        int to = Math.min(from + size, totalElements);
-        List<InventoryDto.CircularInventoryRes> content = rows.subList(from, to);
-        Pageable pageable = org.springframework.data.domain.PageRequest.of(page, size);
-        PageImpl<InventoryDto.CircularInventoryRes> result = new PageImpl<>(content, pageable, totalElements);
-        return InventoryDto.CircularInventoryPageRes.from(
-                result.getContent(),
-                result.getNumber(),
-                result.getSize(),
-                result.getTotalElements(),
-                result.getTotalPages(),
-                result.hasNext(),
-                result.hasPrevious()
-        );
-    }
-
     // 순환재고 후보 페이지 응답 객체를 생성한다.
     private InventoryDto.CircularCandidatePageRes buildCircularCandidatePage(List<InventoryDto.CircularCandidateRes> rows,
                                                                               int page,
@@ -836,35 +753,6 @@ public class InventoryService {
         return Sort.by(new Sort.Order(dir, field));
     }
 
-    // 순환재고 목록 정렬 Comparator를 생성한다.
-    private Comparator<InventoryDto.CircularInventoryRes> buildCircularComparator(Sort sortSpec) {
-        Sort.Order order = sortSpec.stream().findFirst().orElse(Sort.Order.asc("skuCode"));
-        Comparator<InventoryDto.CircularInventoryRes> comparator;
-        String property = order.getProperty();
-        switch (property) {
-            case "quantity":
-                comparator = Comparator.comparing(row -> n(row.getAvailableQuantity()));
-                break;
-            case "materialKgPrice":
-                comparator = Comparator.comparing(row -> n(row.getMaterialKgPrice()));
-                break;
-            case "circularSalePrice":
-                comparator = Comparator.comparing(row -> row.getCircularSalePrice() == null ? 0L : row.getCircularSalePrice());
-                break;
-            case "weight":
-                comparator = Comparator.comparing(row -> row.getTotalWeightKg() == null ? 0d : row.getTotalWeightKg());
-                break;
-            case "skuCode":
-            default:
-                comparator = Comparator.comparing(row -> row.getSkuCode() == null ? "" : row.getSkuCode(), Comparator.naturalOrder());
-                break;
-        }
-        if (order.getDirection() == Sort.Direction.DESC) {
-            comparator = comparator.reversed();
-        }
-        return comparator.thenComparing(row -> row.getSkuCode() == null ? "" : row.getSkuCode());
-    }
-
     // 순환재고 후보 목록 정렬 Comparator를 생성한다.
     private Comparator<InventoryDto.CircularCandidateRes> buildCandidateComparator(Sort sortSpec) {
         Sort.Order order = sortSpec.stream().findFirst().orElse(Sort.Order.desc("convertibleStock"));
@@ -886,25 +774,6 @@ public class InventoryService {
         }
         if (order.getDirection() == Sort.Direction.DESC) comparator = comparator.reversed();
         return comparator.thenComparing(row -> row.getSkuCode() == null ? "" : row.getSkuCode());
-    }
-
-    // 순환재고 키워드 검색 조건 일치 여부를 판단한다.
-    private boolean matchesCircularKeyword(InventoryDto.CircularInventoryRes row, String keyword) {
-        if (keyword == null || keyword.isBlank()) return true;
-        String materialDetail = row.getMaterialCompositions() == null
-                ? ""
-                : row.getMaterialCompositions().stream()
-                .map(comp -> safeText(comp.getMaterialNameKo()) + " " + n(comp.getRatio()) + "%")
-                .collect(Collectors.joining(" + "));
-        String searchable = String.join(" ", safeText(row.getItemCode()), safeText(row.getItemName()), materialDetail)
-                .toLowerCase(Locale.ROOT);
-        return searchable.contains(keyword);
-    }
-
-    // 순환재고 창고코드 필터 일치 여부를 판단한다.
-    private boolean matchesWarehouseCodes(InventoryDto.CircularInventoryRes row, Set<String> warehouseCodes) {
-        if (warehouseCodes == null || warehouseCodes.isEmpty()) return true;
-        return warehouseCodes.contains(safeText(row.getWarehouseCode()).toUpperCase(Locale.ROOT));
     }
 
     // 후보 키워드 검색 조건 일치 여부를 판단한다.
@@ -937,22 +806,6 @@ public class InventoryService {
         if (conditionCodes == null || conditionCodes.isEmpty()) return true;
         List<Integer> matched = row.getMatchedConditionCodes() == null ? List.of() : row.getMatchedConditionCodes();
         return conditionCodes.stream().allMatch(matched::contains);
-    }
-
-    // 순환재고 소재 필터 일치 여부를 판단한다.
-    private boolean matchesMaterialFilter(InventoryDto.CircularInventoryRes row,
-                                          String materialGroup,
-                                          String materialName,
-                                          int minRatio) {
-        if (materialGroup == null || materialGroup.isBlank()) return true;
-        if (!materialGroup.equals(safeText(row.getMaterialType()))) return false;
-        if (materialName == null || materialName.isBlank()) return true;
-        if (row.getMaterialCompositions() == null || row.getMaterialCompositions().isEmpty()) return false;
-
-        return row.getMaterialCompositions().stream().anyMatch(comp ->
-                materialName.equals(normalizeMaterialName(safeText(comp.getMaterialNameKo())))
-                        && (minRatio <= 0 || n(comp.getRatio()) >= minRatio)
-        );
     }
 
     // null-safe 문자열 변환
@@ -1277,75 +1130,6 @@ public class InventoryService {
     private double resolveCategoryUnitWeightKg(String childCategoryName) {
         if (childCategoryName == null) return DEFAULT_UNIT_WEIGHT_KG;
         return CATEGORY_UNIT_WEIGHT_KG.getOrDefault(childCategoryName.trim(), DEFAULT_UNIT_WEIGHT_KG);
-    }
-
-    // 소재 구성을 기반으로 소재 유형 라벨을 결정한다.
-    private String resolveMaterialTypeLabel(List<ProductMaterialComposition> compositions, Map<String, Material> materialByCode) {
-        ProductMaterialType type = deriveMaterialType(compositions, materialByCode);
-        if (type == ProductMaterialType.NATURAL_SINGLE) return "천연 단일 섬유";
-        if (type == ProductMaterialType.SYNTHETIC) return "합성 섬유";
-        return "혼방";
-    }
-
-    // 소재 구성 엔티티를 응답 DTO로 변환한다.
-    private List<InventoryDto.MaterialCompositionRes> toMaterialCompositionRes(List<ProductMaterialComposition> compositions,
-                                                                                Map<String, Material> materialByCode) {
-        if (compositions == null) return List.of();
-        return compositions.stream()
-                .filter(comp -> comp.getMaterial() != null && comp.getMaterial().getCode() != null)
-                .map(comp -> {
-                    String code = comp.getMaterial().getCode().trim().toUpperCase(Locale.ROOT);
-                    return InventoryDto.MaterialCompositionRes.builder()
-                            .materialCode(code)
-                            .materialNameKo(resolveMaterialName(code, materialByCode))
-                            .ratio(comp.getRatio() == null ? 0 : comp.getRatio())
-                            .build();
-                })
-                .toList();
-    }
-
-    // 소재 구성에 따른 kg 단가를 계산한다.
-    private int resolveMaterialKgPrice(List<ProductMaterialComposition> compositions,
-                                       Map<String, Material> materialByCode,
-                                       Map<String, Integer> materialPriceByCode) {
-        ProductMaterialType materialType = deriveMaterialType(compositions, materialByCode);
-        if (materialType == ProductMaterialType.BLEND) {
-            return materialPriceByCode.getOrDefault(MAT_BLEND, 1000);
-        }
-        if (compositions == null || compositions.isEmpty()) {
-            return materialPriceByCode.getOrDefault(MAT_BLEND, 1000);
-        }
-        ProductMaterialComposition single = compositions.get(0);
-        String code = single.getMaterial() == null ? "" : single.getMaterial().getCode().trim().toUpperCase(Locale.ROOT);
-        return materialPriceByCode.getOrDefault(code, materialPriceByCode.getOrDefault(MAT_BLEND, 1000));
-    }
-
-    // 소재 구성으로 상품 소재 유형을 판정한다.
-    private ProductMaterialType deriveMaterialType(List<ProductMaterialComposition> compositions, Map<String, Material> materialByCode) {
-        if (compositions == null || compositions.isEmpty()) return ProductMaterialType.BLEND;
-        if (compositions.size() >= 2) return ProductMaterialType.BLEND;
-
-        ProductMaterialComposition single = compositions.get(0);
-        if (single.getMaterial() == null || single.getMaterial().getCode() == null) return ProductMaterialType.BLEND;
-        String code = single.getMaterial().getCode().trim().toUpperCase(Locale.ROOT);
-        Material material = materialByCode.get(code);
-        if (material == null || material.getMaterialGroup() == null) return ProductMaterialType.BLEND;
-
-        String group = material.getMaterialGroup().trim().toUpperCase(Locale.ROOT);
-        // Phase 1: material.material_group 어휘를 'NATURAL' → 'NATURAL_SINGLE' 로 통일하면서
-        //          기존 'NATURAL' 도 안전망으로 함께 수용 (시드 적용 전/후 호환).
-        if ("NATURAL_SINGLE".equals(group) || "NATURAL".equals(group)) return ProductMaterialType.NATURAL_SINGLE;
-        if ("SYNTHETIC".equals(group)) return ProductMaterialType.SYNTHETIC;
-        return ProductMaterialType.BLEND;
-    }
-
-    // 소재 코드의 한글명을 조회한다.
-    private String resolveMaterialName(String code, Map<String, Material> materialByCode) {
-        Material material = materialByCode.get(code);
-        if (material == null || material.getNameKo() == null || material.getNameKo().isBlank()) {
-            return MATERIAL_NAME_KO_MAP.getOrDefault(code, code);
-        }
-        return material.getNameKo();
     }
 
     // 소수점 셋째 자리 반올림
