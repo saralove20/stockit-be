@@ -20,14 +20,13 @@ DELETE FROM inventory_candidate_condition;
 DELETE FROM inventory;
 
 INSERT INTO inventory
-(sku_id, location_id, inventory_status, quantity, reserved_quantity, in_transit_quantity, available_quantity, status_changed_at, last_movement_at, create_date, update_date)
+(sku_id, location_id, inventory_status, quantity, reserved_quantity, available_quantity, status_changed_at, last_movement_at, create_date, update_date)
 SELECT
     x.sku_id,
     x.location_id,
     'NORMAL' AS inventory_status,
     x.normal_qty AS quantity,
     0 AS reserved_quantity,
-    0 AS in_transit_quantity,
     x.normal_qty AS available_quantity,
     DATE_SUB(NOW(), INTERVAL MOD(x.seed * 3 + x.location_id, 120) DAY) AS status_changed_at,
     CASE
@@ -87,21 +86,19 @@ FROM (
 ON DUPLICATE KEY UPDATE
 quantity = VALUES(quantity),
 reserved_quantity = VALUES(reserved_quantity),
-in_transit_quantity = VALUES(in_transit_quantity),
 available_quantity = VALUES(available_quantity),
 status_changed_at = VALUES(status_changed_at),
 last_movement_at = VALUES(last_movement_at),
 update_date = NOW();
 
 INSERT INTO inventory
-(sku_id, location_id, inventory_status, quantity, reserved_quantity, in_transit_quantity, available_quantity, status_changed_at, last_movement_at, create_date, update_date)
+(sku_id, location_id, inventory_status, quantity, reserved_quantity, available_quantity, status_changed_at, last_movement_at, create_date, update_date)
 SELECT
     c.sku_id,
     c.location_id,
     'CIRCULAR_CANDIDATE' AS inventory_status,
     MAX(c.candidate_qty) AS quantity,
     0 AS reserved_quantity,
-    0 AS in_transit_quantity,
     MAX(c.candidate_qty) AS available_quantity,
     DATE_SUB(NOW(), INTERVAL 30 + MOD(c.sku_id * 5 + c.location_id * 7, 90) DAY) AS status_changed_at,
     CASE
@@ -162,21 +159,19 @@ GROUP BY c.sku_id, c.location_id
 ON DUPLICATE KEY UPDATE
 quantity = VALUES(quantity),
 reserved_quantity = VALUES(reserved_quantity),
-in_transit_quantity = VALUES(in_transit_quantity),
 available_quantity = VALUES(available_quantity),
 status_changed_at = VALUES(status_changed_at),
 last_movement_at = VALUES(last_movement_at),
 update_date = NOW();
 
 INSERT INTO inventory
-(sku_id, location_id, inventory_status, quantity, reserved_quantity, in_transit_quantity, available_quantity, status_changed_at, last_movement_at, create_date, update_date)
+(sku_id, location_id, inventory_status, quantity, reserved_quantity, available_quantity, status_changed_at, last_movement_at, create_date, update_date)
 SELECT
     ps.id AS sku_id,
     inf.id AS location_id,
     'CIRCULAR' AS inventory_status,
     50 + MOD(ps.id * 19 + inf.id * 23, 80) AS quantity,
     0 AS reserved_quantity,
-    0 AS in_transit_quantity,
     50 + MOD(ps.id * 19 + inf.id * 23, 80) AS available_quantity,
     DATE_SUB(NOW(), INTERVAL 180 + MOD(ps.id * 11 + inf.id * 13, 360) DAY) AS status_changed_at,
     DATE_SUB(NOW(), INTERVAL 730 + MOD(ps.id * 17 + inf.id * 5, 500) DAY) AS last_movement_at,
@@ -191,7 +186,6 @@ WHERE ps.status = 'ACTIVE'
 ON DUPLICATE KEY UPDATE
 quantity = VALUES(quantity),
 reserved_quantity = VALUES(reserved_quantity),
-in_transit_quantity = VALUES(in_transit_quantity),
 available_quantity = VALUES(available_quantity),
 status_changed_at = VALUES(status_changed_at),
 last_movement_at = VALUES(last_movement_at),

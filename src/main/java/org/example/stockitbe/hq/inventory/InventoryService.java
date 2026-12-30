@@ -91,29 +91,24 @@ public class InventoryService {
                 .orElse(0);
     }
 
-    // 출고 확정 시점에 특정 창고/상품 재고를 reserved -> inTransit으로 옮기는 역할
-    // 반환값은 "실제로 이동된 수량"이며, 호출부에서 요청수량과 일치하는지 검증해 예외 처리한다.
+    /** 출고 확정 시 창고 NORMAL 재고의 실재고와 출고 예약을 함께 줄인다. 수량이 부족하면 false를 반환한다. */
     @Transactional
-    public int moveReservedToInTransit(Long locationId, Long skuId, int requestedQuantity) {
-        // 1. 필수 파라미터가 없거나 요청 수량이 0 이하이면 처리하지 않는다.
-        if (locationId == null || skuId == null || requestedQuantity <= 0) return 0;
-
-        // 2. NORMAL 재고 row를 락으로 조회해 동시성 충돌 없이 전이 처리한다.
-        // 3. row가 있으면 reserved -> inTransit 전이를 수행하고, 없으면 0을 반환한다.
+    public boolean shipReserved(Long locationId, Long skuId, int quantity) {
+        if (locationId == null || skuId == null) return false;
         return inventoryRepository.findWithLockBySkuIdAndLocationIdAndInventoryStatus(
                         skuId, locationId, InventoryStatus.NORMAL
                 )
-                .map(inv -> inv.moveReservedToInTransit(requestedQuantity))
-                .orElse(0);
+                .map(inv -> inv.shipReserved(quantity))
+                .orElse(false);
     }
 
-    /** 특정 inventory row(CIRCULAR 등) 기준으로 reserved -> inTransit 이동 */
+    /** 특정 inventory row(CIRCULAR 등) 기준으로 실재고와 출고 예약을 함께 줄인다. */
     @Transactional
-    public int moveReservedToInTransitByInventoryId(Long inventoryId, int requestedQuantity) {
-        if (inventoryId == null || requestedQuantity <= 0) return 0;
+    public boolean shipReservedByInventoryId(Long inventoryId, int quantity) {
+        if (inventoryId == null) return false;
         return inventoryRepository.findWithLockById(inventoryId)
-                .map(inv -> inv.moveReservedToInTransit(requestedQuantity))
-                .orElse(0);
+                .map(inv -> inv.shipReserved(quantity))
+                .orElse(false);
     }
 
     /** 특정 inventory row(CIRCULAR 등) 기준으로 출고 예약(reserved) 수량을 적재한다. */
@@ -125,97 +120,15 @@ public class InventoryService {
                 .orElse(0);
     }
 
-    /**
-     * 순환재고 판매 출고확정 전용 처리.
-     * reserved -> inTransit 전이 후 실제수량(quantity)까지 같은 트랜잭션에서 차감한다.
-     */
+    /** SKU 코드만 가진 창고 입고 라인용. 입고 확정 시 창고 NORMAL 재고를 늘린다. */
     @Transactional
-    public int moveReservedToInTransitAndDecreaseByInventoryId(Long inventoryId, int requestedQuantity) {
-        int moved = moveReservedToInTransitByInventoryId(inventoryId, requestedQuantity);
-        if (moved > 0) {
-            decreaseQuantityByInventoryId(inventoryId, moved);
-        }
-        return moved;
-    }
-
-    /** 특정 inventory row 기준으로 물리 재고(quantity)만 차감 */
-    @Transactional
-    public void decreaseQuantityByInventoryId(Long inventoryId, int quantityToDeduct) {
-        if (inventoryId == null || quantityToDeduct <= 0) return;
-        inventoryRepository.findWithLockById(inventoryId)
-                .ifPresent(inv -> inv.decreaseQuantityOnly(quantityToDeduct));
-    }
-
-    /**
-     * 발주 IN_TRANSIT 진입 시 해당 창고 SKU 의 가용재고 증가 (이슈 #169 — 발주 ↔ 인벤토리 연결 룰).
-     * row 부재 시 신규 INSERT 분기. 동일 트랜잭션에서 호출자(PurchaseOrderService.startInTransit)
-     * 가 실패하면 함께 롤백된다.
-     */
-    @Transactional
-    public void increaseAvailable(Long locationId, String skuCode, int quantity) {
-        if (quantity <= 0) return;
+    public void increaseOnHandAndAvailable(Long locationId, String skuCode, int quantity) {
         ProductSku sku = productSkuRepository.findBySkuCode(skuCode)
                 .orElseThrow(() -> BaseException.from(BaseResponseStatus.PRODUCT_SKU_NOT_FOUND));
-
-        // 발주 hook 은 NORMAL 재고에만 반영 — (sku, location) 에 status 3행이 있을 수 있어 단일 보장 위해 status 까지 좁힌다.
-        inventoryRepository.findBySkuIdAndLocationIdAndInventoryStatus(sku.getId(), locationId, InventoryStatus.NORMAL)
-                .ifPresentOrElse(
-                        inv -> inv.increaseAvailable(quantity),
-                        () -> inventoryRepository.save(Inventory.builder()
-                                .skuId(sku.getId())
-                                .locationId(locationId)
-                                .inventoryStatus(InventoryStatus.NORMAL)
-                                .quantity(0)
-                                .reservedQuantity(0)
-                                .inTransitQuantity(0)
-                                .availableQuantity(quantity)
-                                .build()));
+        increaseOnHandAndAvailable(locationId, sku.getId(), quantity);
     }
 
-    /**
-     * 창고간 이동 입고 확정 시 송신 창고 inTransit 재고 차감.
-     * row 부재 시 무시 (정상 흐름에선 moveReservedToInTransit 가 이미 row 를 만들어둠).
-     * NORMAL 한정 — increaseAvailable/markPhysical 과 동일한 status 분리 룰.
-     */
-    @Transactional
-    public void reduceInTransit(Long locationId, String skuCode, int quantity) {
-        if (quantity <= 0) return;
-        ProductSku sku = productSkuRepository.findBySkuCode(skuCode)
-                .orElseThrow(() -> BaseException.from(BaseResponseStatus.PRODUCT_SKU_NOT_FOUND));
-
-        inventoryRepository.findBySkuIdAndLocationIdAndInventoryStatus(sku.getId(), locationId, InventoryStatus.NORMAL)
-                .ifPresent(inv -> inv.reduceInTransit(quantity));
-    }
-
-    /**
-     * 발주 COMPLETED (입고 확정) 진입 시 실재고 인식 (ADR-024 정정 2026-05-18, 이슈 #303).
-     * 정상 흐름은 SHIPPING 단계에서 row 가 이미 생성되며 available 도 +delta 돼있음 →
-     * 입고 확정은 quantity += delta 만 (moveAvailableToPhysical).
-     * row 부재 시 신규 INSERT — SHIPPING 누락된 비정상 케이스 방어. 이 경우엔 가용재고도
-     * 함께 인식(quantity = available = quantity) — increaseOnHandAndAvailable 의 INSERT 룰과 정합.
-     */
-    @Transactional
-    public void markPhysical(Long locationId, String skuCode, int quantity) {
-        if (quantity <= 0) return;
-        ProductSku sku = productSkuRepository.findBySkuCode(skuCode)
-                .orElseThrow(() -> BaseException.from(BaseResponseStatus.PRODUCT_SKU_NOT_FOUND));
-
-        // 입고 확정 hook 도 NORMAL 한정 — increaseAvailable 과 동일한 status 분리 룰.
-        inventoryRepository.findBySkuIdAndLocationIdAndInventoryStatus(sku.getId(), locationId, InventoryStatus.NORMAL)
-                .ifPresentOrElse(
-                        inv -> inv.moveAvailableToPhysical(quantity),
-                        () -> inventoryRepository.save(Inventory.builder()
-                                .skuId(sku.getId())
-                                .locationId(locationId)
-                                .inventoryStatus(InventoryStatus.NORMAL)
-                                .quantity(quantity)
-                                .reservedQuantity(0)
-                                .inTransitQuantity(0)
-                                .availableQuantity(quantity)
-                                .build()));
-    }
-
-    // 입고 수량을 실제로 재고에 반영 : 입고 확정 시 매장 NORMAL 재고를 늘리는 함수
+    // 입고 수량을 실제로 재고에 반영 : 입고 확정 시 매장·창고 NORMAL 재고를 늘리는 함수
     @Transactional
     public void increaseOnHandAndAvailable(Long locationId, Long skuId, int quantity) {
         if (locationId == null || skuId == null || quantity <= 0) return;
@@ -231,7 +144,6 @@ public class InventoryService {
                                 .inventoryStatus(InventoryStatus.NORMAL)
                                 .quantity(quantity)
                                 .reservedQuantity(0)
-                                .inTransitQuantity(0)
                                 .availableQuantity(quantity)
                                 .build())
                 );
@@ -263,7 +175,7 @@ public class InventoryService {
     }
 
     // 창고 출고 확정 직후 호출되는 진입점.
-    // 사용하는 메서드: WhOutboundService.confirm() — moveReservedToInTransit 직후 호출
+    // 사용하는 메서드: WhOutboundService.confirm() — shipReserved 직후 호출
     // 매장과 동일 로직이나 안전재고는 ProductMaster.warehouseSafetyStock 사용
     public void evaluateWarehouseStockAndAlert(Long warehouseLocationId, String warehouseCode, Long skuId, String skuCode) {
         if (warehouseLocationId == null || skuId == null) return;
@@ -401,7 +313,6 @@ public class InventoryService {
                         .quantity(0)
                         .availableQuantity(0)
                         .reservedQuantity(0)
-                        .inTransitQuantity(0)
                         .statusChangedAt(now)
                         .lastMovementAt(source.getLastMovementAt())
                         .build();
@@ -949,7 +860,6 @@ public class InventoryService {
                         .quantity(0)
                         .availableQuantity(0)
                         .reservedQuantity(0)
-                        .inTransitQuantity(0)
                         .statusChangedAt(now)
                         .lastMovementAt(source.getLastMovementAt())
                         .build();

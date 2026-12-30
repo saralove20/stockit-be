@@ -7,7 +7,6 @@ import org.example.stockitbe.common.model.BaseResponseStatus;
 import org.example.stockitbe.hq.infrastructure.InfrastructureRepository;
 import org.example.stockitbe.hq.infrastructure.model.Infrastructure;
 import org.example.stockitbe.hq.infrastructure.model.LocationType;
-import org.example.stockitbe.hq.inventory.InventoryService;
 import org.example.stockitbe.hq.product.ProductSkuRepository;
 import org.example.stockitbe.hq.product.model.ProductSku;
 import org.example.stockitbe.hq.product.model.ProductStatus;
@@ -53,7 +52,6 @@ public class PurchaseOrderService {
     private final VendorProductRepository vendorProductRepository;
     private final InfrastructureRepository infrastructureRepository;
     private final ProductSkuRepository productSkuRepository;
-    private final InventoryService inventoryService;
 
     @Transactional(readOnly = true)
     public Page<PurchaseOrderDto.ListRes> findAll(String vendorCode, PurchaseOrderStatus status,
@@ -321,10 +319,6 @@ public class PurchaseOrderService {
         PurchaseOrder po = lookupPurchaseOrder(code);
         po.markInTransit();
         appendHistory(po, null, null);
-        // 발주 ↔ 인벤토리 연결 — 가용재고 += 발주 수량 (도착 전 예약). PR #173 위치로 복귀
-        // (이전 사이클에서 inbound 로 잠시 이동했다가 ERP 표준 정정으로 다시 PO 책임으로).
-        itemRepository.findAllByPurchaseOrderId(po.getId())
-                .forEach(it -> inventoryService.increaseAvailable(po.getWarehouse().getId(), it.getSkuCode(), it.getQuantity()));
         return buildDetailRes(po);
     }
 

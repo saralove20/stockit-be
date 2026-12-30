@@ -56,10 +56,7 @@ import java.util.stream.Collectors;
  *   3. findAll/findByCode — inbound + source LEFT JOIN read 로 status / statusHistory 응답 채움
  *
  * 인벤토리 hook:
- *   - PURCHASE_ORDER 가용재고+   : PurchaseOrderService.startInTransit (PR #173 위치, ADR-024)
- *   - WAREHOUSE_TRANSFER 가용재고+: WhOutboundService.confirm() 의 destinationType=WAREHOUSE 분기 (다른 팀원 영역)
- *   - 실재고 인식                : confirmInbound 시점 (markPhysical)
- *   - 송신측 inTransit−          : confirmInbound 의 WAREHOUSE_TRANSFER 분기 (reduceInTransit)
+ *   - confirmInbound 시점에 받는 창고의 실재고와 가용 수량을 함께 늘린다. (docs/재고_규칙.md)
  */
 @Service
 @RequiredArgsConstructor
@@ -178,12 +175,12 @@ public class WhInboundService {
      * 책임 (PURCHASE_ORDER):
      *   1. PO.status==ARRIVED 검증
      *   2. inbound.markConfirmed (completedAt + confirmedBy*)
-     *   3. inventoryService.markPhysical (수신 가용→실재고)
+     *   3. 받는 창고의 실재고와 가용 수량 증가
      *   4. purchaseOrderService.completeFromInbound (PO 종료 단계 mirror)
      * 책임 (WAREHOUSE_TRANSFER):
      *   1. outbound.status==ARRIVED 검증
      *   2. inbound.markConfirmed
-     *   3. inventoryService.markPhysical (수신 가용→실재고) + reduceInTransit (송신 inTransit−)
+     *   3. 받는 창고의 실재고와 가용 수량 증가
      *   4. source mirror 없음 — outbound 의 ARRIVED 가 종료 단계
      */
     @Transactional
@@ -196,8 +193,7 @@ public class WhInboundService {
             throw BaseException.from(BaseResponseStatus.INBOUND_NOT_FOUND);
         }
 
-        // source 도메인 별 ARRIVED 검증 + 송신 창고 ID 확보 (transfer 한정).
-        Long fromWarehouseId = null;
+        // source 도메인 별 ARRIVED 검증
         if (inbound.getInboundType() == InboundType.PURCHASE_ORDER) {
             PurchaseOrder po = purchaseOrderRepository.findByCode(inbound.getSourceRefNo())
                     .orElseThrow(() -> BaseException.from(BaseResponseStatus.PURCHASE_ORDER_NOT_FOUND));
@@ -210,23 +206,16 @@ public class WhInboundService {
             if (outbound.getStatus() != OutboundStatus.ARRIVED) {
                 throw BaseException.from(BaseResponseStatus.INBOUND_NOT_CONFIRMABLE);
             }
-            fromWarehouseId = outbound.getWarehouseId();
         }
 
         String byName = me.getName() + " (" + me.getLocationName() + ")";
         Date now = new Date();
         inbound.markConfirmed(now, me.getEmployeeCode(), byName);
 
-        // 인벤토리 hook — 수신 실재고 인식 (양쪽 inboundType 공통)
+        // 인벤토리 hook — 받는 창고의 실재고와 가용 수량 증가 (양쪽 inboundType 공통)
         List<WhInboundItem> items = itemRepository.findAllByInboundHeaderIdOrderByIdAsc(inbound.getId());
-        items.forEach(item -> inventoryService.markPhysical(
+        items.forEach(item -> inventoryService.increaseOnHandAndAvailable(
                 inbound.getWarehouse().getId(), item.getSkuCode(), item.getQuantity()));
-
-        // 인벤토리 hook — 송신측 inTransit 차감 (WAREHOUSE_TRANSFER 한정)
-        if (inbound.getInboundType() == InboundType.WAREHOUSE_TRANSFER && fromWarehouseId != null) {
-            final Long fromId = fromWarehouseId;
-            items.forEach(item -> inventoryService.reduceInTransit(fromId, item.getSkuCode(), item.getQuantity()));
-        }
 
         // source 도메인 mirror — PURCHASE_ORDER 만 종료 단계 박음.
         // WAREHOUSE_TRANSFER 는 outbound 의 ARRIVED 가 종료 — mirror 없음.

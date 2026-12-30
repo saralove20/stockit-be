@@ -112,7 +112,7 @@ public class PurchaseOrder extends BaseEntity {
         this.status = PurchaseOrderStatus.READY_TO_SHIP;
     }
 
-    /** READY_TO_SHIP → IN_TRANSIT. SYS-001 배치 자동 전환 — 인벤토리 가용재고 + 시점. */
+    /** READY_TO_SHIP → IN_TRANSIT. SYS-001 배치 자동 전환. 재고는 바뀌지 않는다. */
     public void markInTransit() {
         if (this.status != PurchaseOrderStatus.READY_TO_SHIP) {
             throw BaseException.from(BaseResponseStatus.PURCHASE_ORDER_INVALID_STATUS_TRANSITION);

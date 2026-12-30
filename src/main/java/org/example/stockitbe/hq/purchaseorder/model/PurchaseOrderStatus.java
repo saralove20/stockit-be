@@ -17,9 +17,7 @@ package org.example.stockitbe.hq.purchaseorder.model;
  *  - 창고 화면: COMPLETED = "입고 완료"
  *  - 그 외 상태는 권한군 무관 단일 라벨
  *
- * 인벤토리 hook (PR #173):
- *  - IN_TRANSIT 진입 시 → 가용재고 +
- *  - COMPLETED 진입 시 → 가용 → 실재고 이동
+ * 재고: COMPLETED(창고 입고 확정) 때 받는 창고의 실재고와 가용 수량이 함께 늘어난다. (docs/재고_규칙.md)
  */
 public enum PurchaseOrderStatus {
     REQUESTED,
