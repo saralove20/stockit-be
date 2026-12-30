@@ -152,7 +152,7 @@ public class Inventory extends BaseEntity {
 
     // --------------- 매장 판매 관련 ----------------
     // 판매 가능 여부를 실재고(quantity) 기준으로 확인 (해당 수량을 팔 수 있는지 검사)
-    public boolean canSell(int sellQuantity) {
+    public boolean canSell(long sellQuantity) {
         return sellQuantity > 0 && this.quantity >= sellQuantity;
     }
 
