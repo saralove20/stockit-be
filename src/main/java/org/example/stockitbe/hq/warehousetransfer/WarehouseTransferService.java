@@ -3,6 +3,8 @@ package org.example.stockitbe.hq.warehousetransfer;
 import lombok.RequiredArgsConstructor;
 import org.example.stockitbe.common.exception.BaseException;
 import org.example.stockitbe.common.model.BaseResponseStatus;
+import org.example.stockitbe.hq.category.CategoryRepository;
+import org.example.stockitbe.hq.category.model.Category;
 import org.example.stockitbe.hq.infrastructure.InfrastructureRepository;
 import org.example.stockitbe.hq.infrastructure.model.Infrastructure;
 import org.example.stockitbe.hq.infrastructure.model.LocationType;
@@ -52,6 +54,7 @@ public class WarehouseTransferService {
     private final InfrastructureRepository infrastructureRepository;
     private final ProductSkuRepository productSkuRepository;
     private final ProductMasterRepository productMasterRepository;
+    private final CategoryRepository categoryRepository;
     private final InventoryRepository inventoryRepository;
     private final InventoryService inventoryService;
     private final WhOutboundHeaderRepository outboundHeaderRepository;
@@ -442,6 +445,16 @@ public class WarehouseTransferService {
         );
     }
 
+    // 카테고리 조회
+    // 출고 품목에 상위/하위 카테고리 이름을 저장하기 위한 조회 맵을 만든다.
+    private CategoryLookup buildCategoryLookup() {
+        List<Category> categories = categoryRepository.findAllByOrderByIdAsc();
+        return new CategoryLookup(
+                categories.stream().collect(Collectors.toMap(Category::getId, Function.identity())),
+                categories.stream().collect(Collectors.toMap(Category::getCode, Function.identity()))
+        );
+    }
+
     // 라우트 가용재고 합산
     // 이동 가능 상태 재고만 대상으로 available 수량을 합산한다.
     private int sumAvailableForTransfer(Long skuId, Long locationId) {
@@ -607,12 +620,16 @@ public class WarehouseTransferService {
 
         // 2) 기존 라인이 없을 때만 outbound item을 스냅샷으로 생성한다.
         if (outboundItemRepository.findAllByOutboundHeaderIdOrderByIdAsc(outbound.getId()).isEmpty()) {
+            CategoryLookup categoryLookup = buildCategoryLookup();
             List<WhOutboundItem> outboundItems = new ArrayList<>();
             for (WarehouseTransferItem transferItem : transferItems) {
                 ProductSku sku = context.skuById.get(transferItem.getSkuId());
                 if (sku == null) throw BaseException.from(BaseResponseStatus.PRODUCT_SKU_NOT_FOUND);
                 ProductMaster master = context.masterByCode.get(sku.getProductCode());
                 if (master == null) throw BaseException.from(BaseResponseStatus.PRODUCT_MASTER_NOT_FOUND);
+                Category child = categoryLookup.byCode.get(master.getCategoryCode());
+                if (child == null) throw BaseException.from(BaseResponseStatus.CATEGORY_NOT_FOUND);
+                Category parent = child.getParentId() == null ? child : categoryLookup.byId.get(child.getParentId());
 
                 outboundItems.add(WhOutboundItem.builder()
                         .outboundHeaderId(outbound.getId())
@@ -621,8 +638,8 @@ public class WarehouseTransferService {
                         .skuCode(sku.getSkuCode())
                         .productCode(master.getCode())
                         .productName(master.getName())
-                        .mainCategory(master.getCategoryCode())
-                        .subCategory(master.getCategoryCode())
+                        .mainCategory(parent == null ? child.getName() : parent.getName())
+                        .subCategory(child.getName())
                         .color(sku.getColor())
                         .size(sku.getSize())
                         .unitPrice(sku.getUnitPrice())
@@ -742,6 +759,9 @@ public class WarehouseTransferService {
             List<WarehouseTransferDto.ExecuteLineResultRes> lineResults,
             WarehouseTransferDto.ExecuteTransferRes transferRes
     ) {
+    }
+
+    private record CategoryLookup(Map<Long, Category> byId, Map<String, Category> byCode) {
     }
 
     private record ExecuteGroupContext(
