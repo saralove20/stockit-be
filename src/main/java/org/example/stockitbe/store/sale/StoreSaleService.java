@@ -32,6 +32,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -67,9 +68,9 @@ public class StoreSaleService {
         Infrastructure store = resolveStore(me);
         CategoryLookup categoryLookup = buildCategoryLookup();
 
-        // 3) 라인별로 SKU/재고/상품 정보를 조회하고 재고 락 기반 검증을 수행한다.
+        // 3) 같은 SKU 라인을 합산한 뒤, SKU별로 재고/상품 정보를 조회하고 재고 락 기반 검증을 수행한다.
         List<LineContext> contexts = new ArrayList<>();
-        for (StoreSaleDto.SaleLineReq line : dto.getItems()) {
+        for (SaleLine line : mergeLinesBySku(dto.getItems())) {
             contexts.add(buildLineContext(line, store, categoryLookup));
         }
 
@@ -209,15 +210,28 @@ public class StoreSaleService {
     }
 
     // 사용하는 메서드: create
-    // 단일 판매 라인의 수량 검증, SKU/재고/상품/카테고리 조회, 금액 계산을 수행한다.
-    private LineContext buildLineContext(StoreSaleDto.SaleLineReq line, Infrastructure store, CategoryLookup categoryLookup) {
-        validateLineQuantity(line);
-        ProductSku sku = lookupActiveSku(line.getSkuCode());
+    // 같은 SKU 라인의 수량을 합산한다. 라인별로 따로 검증하면 합계가 재고를 넘어도 통과하기 때문이다.
+    // 요청 문자열의 대소문자가 달라도 같은 SKU로 조회될 수 있어 SKU id 기준으로 묶는다.
+    private List<SaleLine> mergeLinesBySku(List<StoreSaleDto.SaleLineReq> lines) {
+        Map<Long, SaleLine> lineBySkuId = new LinkedHashMap<>();
+        for (StoreSaleDto.SaleLineReq line : lines) {
+            validateLineQuantity(line);
+            ProductSku sku = lookupActiveSku(line.getSkuCode());
+            lineBySkuId.merge(sku.getId(), new SaleLine(sku, line.getQuantity()),
+                    (saved, added) -> new SaleLine(saved.sku(), saved.quantity() + added.quantity()));
+        }
+        return List.copyOf(lineBySkuId.values());
+    }
+
+    // 사용하는 메서드: create
+    // SKU별로 합산된 판매 라인의 재고 검증, 상품/카테고리 조회, 금액 계산을 수행한다.
+    private LineContext buildLineContext(SaleLine line, Infrastructure store, CategoryLookup categoryLookup) {
+        ProductSku sku = line.sku();
 
         Inventory inventory = inventoryRepository.findWithLockBySkuIdAndLocationIdAndInventoryStatus(
                         sku.getId(), store.getId(), InventoryStatus.NORMAL)
                 .orElseThrow(() -> BaseException.from(BaseResponseStatus.STORE_SALE_INSUFFICIENT_STOCK));
-        if (!inventory.canSell(line.getQuantity())) {
+        if (!inventory.canSell(line.quantity())) {
             throw BaseException.from(BaseResponseStatus.STORE_SALE_INSUFFICIENT_STOCK);
         }
 
@@ -231,11 +245,14 @@ public class StoreSaleService {
         Category parent = child.getParentId() == null ? child : categoryLookup.categoryById.get(child.getParentId());
         String mainCategory = parent == null ? child.getName() : parent.getName();
         String subCategory = child.getName();
-        int quantity = line.getQuantity();
+        int quantity = Math.toIntExact(line.quantity());
         long lineAmount = sku.getUnitPrice() * quantity;
 
         return LineContext.builder()
-                .requestLine(line)
+                .requestLine(StoreSaleDto.SaleLineReq.builder()
+                        .skuCode(sku.getSkuCode())
+                        .quantity(quantity)
+                        .build())
                 .sku(sku)
                 .inventory(inventory)
                 .product(product)
@@ -384,6 +401,10 @@ public class StoreSaleService {
         private String subCategory;
         private Integer quantity;
         private Long lineAmount;
+    }
+
+    // 합산 과정에서 int 범위를 넘을 수 있어 수량을 long으로 둔다.
+    private record SaleLine(ProductSku sku, long quantity) {
     }
 
     private record CategoryLookup(Map<Long, Category> categoryById, Map<String, Category> categoryByCode) {
