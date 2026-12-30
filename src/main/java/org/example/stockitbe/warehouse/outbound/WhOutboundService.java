@@ -4,7 +4,6 @@ import lombok.RequiredArgsConstructor;
 import org.example.stockitbe.common.exception.BaseException;
 import org.example.stockitbe.common.model.BaseResponseStatus;
 import org.example.stockitbe.hq.circularbuyer.repository.CircularBuyerRepository;
-import org.example.stockitbe.hq.circularbuyer.model.CircularBuyer;
 import org.example.stockitbe.hq.infrastructure.InfrastructureRepository;
 import org.example.stockitbe.hq.infrastructure.model.Infrastructure;
 import org.example.stockitbe.hq.infrastructure.model.LocationType;
@@ -20,7 +19,6 @@ import org.example.stockitbe.store.inbound.model.entity.StoreInboundStatusHistor
 import org.example.stockitbe.store.inbound.repository.StoreInboundHeaderRepository;
 import org.example.stockitbe.store.inbound.repository.StoreInboundStatusHistoryRepository;
 import org.example.stockitbe.user.model.entity.AuthUserDetails;
-import org.example.stockitbe.warehouse.outbound.model.OutboundDestinationType;
 import org.example.stockitbe.warehouse.outbound.model.OutboundStatus;
 import org.example.stockitbe.warehouse.outbound.model.OutboundSourceType;
 import org.example.stockitbe.warehouse.outbound.model.dto.WhOutboundDto;
@@ -76,7 +74,7 @@ public class WhOutboundService {
         // 3) 응답 표시에 필요한 창고 정보를 조회한다.
         Infrastructure myWarehouse = infrastructureRepository.findById(myWarehouseId)
                 .orElseThrow(() -> BaseException.from(BaseResponseStatus.OUTBOUND_NOT_FOUND));
-        Map<Long, String> destinationNameById = loadDestinationNameMap(headers);
+        DestinationNames destinationNames = loadDestinationNames(headers);
 
         // 4) 상태/기간/키워드 필터를 적용해 목록 DTO를 구성한다.
         return headers.stream()
@@ -88,7 +86,7 @@ public class WhOutboundService {
                         h,
                         myWarehouse.getCode(),
                         myWarehouse.getName(),
-                        resolveListDestinationName(h, destinationNameById)
+                        destinationNames.nameOf(h)
                 ))
                 .toList();
     }
@@ -106,7 +104,7 @@ public class WhOutboundService {
         List<WhOutboundItem> items = outboundItemRepository.findAllByOutboundHeaderIdOrderByIdAsc(header.getId());
         List<WhOutboundStatusHistory> history = outboundStatusHistoryRepository.findAllByOutboundHeaderIdOrderByChangedAtAscIdAsc(header.getId());
         StoreInboundHeader inbound = inboundHeaderRepository.findByOutboundNo(header.getOutboundNo()).orElse(null);
-        String destinationName = resolveDestinationName(header.getDestinationType(), header.getDestinationId());
+        String destinationName = loadDestinationNames(List.of(header)).nameOf(header);
 
         // 3) 상세 응답 DTO를 조합해 반환한다.
         return WhOutboundDto.DetailRes.builder()
@@ -344,53 +342,44 @@ public class WhOutboundService {
         return text.contains(safeKeyword);
     }
 
-    // [출고 목적지명 맵 조회] destinationType/destinationId 기준으로 목적지명을 조회한다.
-    private Map<Long, String> loadDestinationNameMap(List<WhOutboundHeader> headers) {
-        if (headers == null || headers.isEmpty()) return Map.of();
-
-        Set<Long> infraDestinationIds = new HashSet<>();
-        Set<Long> buyerDestinationIds = new HashSet<>();
+    // 출고 목적지명 조회 함수 (목록/상세 공용)
+    // 매장·창고와 거래처는 서로 다른 테이블이라 ID가 겹칠 수 있어 이름을 따로 담는다.
+    private DestinationNames loadDestinationNames(List<WhOutboundHeader> headers) {
+        Set<Long> infraIds = new HashSet<>();
+        Set<Long> buyerIds = new HashSet<>();
         for (WhOutboundHeader header : headers) {
             if (header.getDestinationId() == null || header.getDestinationType() == null) continue;
-            if (header.getDestinationType() == OutboundDestinationType.STORE
-                    || header.getDestinationType() == OutboundDestinationType.WAREHOUSE) {
-                infraDestinationIds.add(header.getDestinationId());
-            } else if (header.getDestinationType() == OutboundDestinationType.CIRCULAR_BUYER) {
-                buyerDestinationIds.add(header.getDestinationId());
+            switch (header.getDestinationType()) {
+                case STORE, WAREHOUSE -> infraIds.add(header.getDestinationId());
+                case CIRCULAR_BUYER -> buyerIds.add(header.getDestinationId());
+                case DONATION -> { }
             }
         }
 
-        Map<Long, String> nameById = new HashMap<>();
-        if (!infraDestinationIds.isEmpty()) {
-            for (Infrastructure infra : infrastructureRepository.findAllById(infraDestinationIds)) {
-                nameById.put(infra.getId(), infra.getName());
-            }
+        Map<Long, String> infraNameById = new HashMap<>();
+        if (!infraIds.isEmpty()) {
+            infrastructureRepository.findAllById(infraIds)
+                    .forEach(infra -> infraNameById.put(infra.getId(), infra.getName()));
         }
-        if (!buyerDestinationIds.isEmpty()) {
-            for (CircularBuyer buyer : circularBuyerRepository.findAllById(buyerDestinationIds)) {
-                nameById.put(buyer.getId(), buyer.getCompanyName());
-            }
+        Map<Long, String> buyerNameById = new HashMap<>();
+        if (!buyerIds.isEmpty()) {
+            circularBuyerRepository.findAllById(buyerIds)
+                    .forEach(buyer -> buyerNameById.put(buyer.getId(), buyer.getCompanyName()));
         }
-        return nameById;
+        return new DestinationNames(infraNameById, buyerNameById);
     }
 
-    // [목록용 목적지명 해석] ID 맵에 없으면 엔티티의 destination_name 필드를 fallback으로 사용한다. (DONATION 기부처명 처리)
-    private String resolveListDestinationName(WhOutboundHeader h, Map<Long, String> nameById) {
-        String mapped = nameById.get(h.getDestinationId());
-        if (mapped != null) return mapped;
-        return h.getDestinationName();
-    }
+    private record DestinationNames(Map<Long, String> infraNameById, Map<Long, String> buyerNameById) {
 
-    // [목적지명 단건 조회] destinationType에 따라 인프라/거래처에서 이름을 조회한다.
-    private String resolveDestinationName(OutboundDestinationType destinationType, Long destinationId) {
-        if (destinationType == null || destinationId == null) return null;
-
-        if (destinationType == OutboundDestinationType.STORE || destinationType == OutboundDestinationType.WAREHOUSE) {
-            return infrastructureRepository.findById(destinationId).map(Infrastructure::getName).orElse(null);
+        // 목적지 종류에 맞는 이름을 찾고, 없으면 출고에 저장된 이름을 사용한다. (기부처는 ID 없이 이름만 저장한다)
+        String nameOf(WhOutboundHeader header) {
+            if (header.getDestinationType() == null) return header.getDestinationName();
+            String name = switch (header.getDestinationType()) {
+                case STORE, WAREHOUSE -> infraNameById.get(header.getDestinationId());
+                case CIRCULAR_BUYER -> buyerNameById.get(header.getDestinationId());
+                case DONATION -> null;
+            };
+            return name != null ? name : header.getDestinationName();
         }
-        if (destinationType == OutboundDestinationType.CIRCULAR_BUYER) {
-            return circularBuyerRepository.findById(destinationId).map(CircularBuyer::getCompanyName).orElse(null);
-        }
-        return null;
     }
 }
