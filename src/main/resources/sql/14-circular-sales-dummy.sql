@@ -14,9 +14,9 @@
 -- ▣ ESG 점수 정합성
 --   circular_buyer_transaction.transacted_at = circular_sale_header.sold_at  ← 서비스 조회 기준
 --
--- ▣ 소재 분류 표시 (UI "소재 분류" 컬럼)
---   circular_sale_item.main_category = circular_material_price_policy.material_group
---   ('NATURAL_SINGLE' | 'SYNTHETIC' | 'BLEND')
+-- ▣ 카테고리
+--   circular_sale_item.main_category / sub_category = 상품의 상위 / 하위 카테고리 이름 (예: 바지 / 반바지)
+--   소재는 카테고리에 넣지 않고 material_type 과 circular_sale_item_material 에 저장
 
 SET SQL_SAFE_UPDATES = 0;
 DELETE FROM circular_sale_status_history
@@ -118,8 +118,7 @@ VALUES
 
 -- ============================================================
 -- circular_sale_item: ROW_NUMBER JOIN 으로 CIRCULAR inventory 순차 매칭
--- main_category = circular_material_price_policy.material_group
---   → UI '소재 분류' 컬럼: NATURAL_SINGLE/SYNTHETIC/BLEND 값 필요
+-- main_category / sub_category = 상품의 상위 / 하위 카테고리 이름
 -- ============================================================
 INSERT INTO circular_sale_item
 (sale_header_id, inventory_id, sku_id, sku_code, product_code, product_name,
@@ -134,8 +133,8 @@ SELECT
   ps.sku_code,
   ps.product_code,
   pm.name,
-  p.material_group,   -- ← UI '소재 분류': NATURAL_SINGLE | SYNTHETIC | BLEND
-  NULL,
+  COALESCE(parent.name, child.name),
+  child.name,
   ps.color,
   ps.size,
   h.material_type,
@@ -164,6 +163,8 @@ JOIN (
 ) ir ON ir.rn = h.rn
 JOIN product_sku ps ON ps.id = ir.sku_id
 JOIN product_master pm ON pm.code = ps.product_code
+JOIN category child ON child.code = pm.category_code
+LEFT JOIN category parent ON parent.id = child.parent_id
 JOIN circular_material_price_policy p ON p.material_code = h.material_type;
 
 -- ============================================================
