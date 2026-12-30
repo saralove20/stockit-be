@@ -151,21 +151,15 @@ public class WhOutboundService {
             throw BaseException.from(BaseResponseStatus.OUTBOUND_INVALID_STATUS_TRANSITION);
         }
 
-        // 3) 출고 라인별로 예약 재고를 이동중 재고로 전이한다.
-        //    destinationType=WAREHOUSE (창고간 이동) 인 경우 도착 창고 가용재고+ 도 같은 시점에 박는다.
-        //    — PO 의 startInTransit 시점에 도착 창고 가용+ 와 동일 패턴 (ADR-024).
+        // 3) 출고 라인별로 보내는 창고의 실재고와 출고 예약을 함께 줄인다.
+        //    받는 쪽 재고는 입고 확정 때 늘어난다. (docs/재고_규칙.md)
         List<WhOutboundItem> items = outboundItemRepository.findAllByOutboundHeaderIdOrderByIdAsc(header.getId());
-        boolean toWarehouse = header.getDestinationType() == OutboundDestinationType.WAREHOUSE;
         // Phase 2 — 본 창고(출고원) code 캐싱. 알림 발행 시 targetLocationCode 로 사용
         String sourceWarehouseCode = infrastructureRepository.findById(header.getWarehouseId())
                 .map(Infrastructure::getCode).orElse(null);
         for (WhOutboundItem item : items) {
-            int moved = moveReservedStockForConfirm(header, item);
-            if (moved != item.getRequestedQuantity()) {
+            if (!shipReservedStock(header, item)) {
                 throw BaseException.from(BaseResponseStatus.OUTBOUND_RESERVED_STOCK_NOT_ENOUGH);
-            }
-            if (toWarehouse) {
-                inventoryService.increaseAvailable(header.getDestinationId(), item.getSkuCode(), item.getRequestedQuantity());
             }
             // Phase 2 — 출고 확정 후 본 창고 가용재고가 안전재고 미만/품절이면 창고 + 본사 알림
             //          InventoryService 가 ProductMaster.warehouseSafetyStock 과 비교 후 이벤트 발행
@@ -209,25 +203,25 @@ public class WhOutboundService {
     }
 
     // 출고확정 시 sourceType별(매장 발주, 재고이동, 순환재고 판매) 재고 반영 전략을 통일된 시그니처로 처리한다.
-    private int moveReservedStockForConfirm(WhOutboundHeader header, WhOutboundItem item) {
+    private boolean shipReservedStock(WhOutboundHeader header, WhOutboundItem item) {
         if (header.getSourceType() == OutboundSourceType.CIRCULAR_SALE) {
-            return moveReservedStockForCircularSale(item);
+            return shipReservedCircularStock(item);
         }
-        return inventoryService.moveReservedToInTransit(
+        return inventoryService.shipReserved(
                 header.getWarehouseId(),
                 item.getSkuId(),
                 item.getRequestedQuantity()
         );
     }
 
-    // 순환재고 판매 출고는 sourceLineRefId -> sale_item -> inventoryId 경유로 예약/실재고를 함께 반영한다.
-    private int moveReservedStockForCircularSale(WhOutboundItem item) {
+    // 순환재고 판매 출고는 sourceLineRefId -> sale_item -> inventoryId 경유로 판매한 순환재고 행의 수량을 줄인다.
+    private boolean shipReservedCircularStock(WhOutboundItem item) {
         if (item.getSourceLineRefId() == null) {
             throw BaseException.from(BaseResponseStatus.OUTBOUND_RESERVED_STOCK_NOT_ENOUGH);
         }
         CircularSaleItem saleItem = circularSaleItemRepository.findById(item.getSourceLineRefId())
                 .orElseThrow(() -> BaseException.from(BaseResponseStatus.OUTBOUND_RESERVED_STOCK_NOT_ENOUGH));
-        return inventoryService.moveReservedToInTransitAndDecreaseByInventoryId(
+        return inventoryService.shipReservedByInventoryId(
                 saleItem.getInventoryId(),
                 item.getRequestedQuantity()
         );

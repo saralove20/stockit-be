@@ -144,7 +144,7 @@ public class WarehouseTransferService {
             ));
 
             // 출발 창고 가용재고를 reserved 로 예약 (PO 매장발주 승인과 동일 패턴).
-            // 송신 [출고 확정] 시 moveReservedToInTransit 가 이 reserved 를 inTransit 으로 옮긴다.
+            // 송신 [출고 확정] 시 이 reserved 와 실재고가 함께 줄어든다.
             int reserved = inventoryService.reserveForOutboundUpTo(context.fromWarehouse.getId(), sku.getId(), qty);
             if (reserved != qty) {
                 throw BaseException.from(BaseResponseStatus.OUTBOUND_RESERVED_STOCK_NOT_ENOUGH);

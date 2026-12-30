@@ -10,8 +10,8 @@
 --
 -- 정합성 (CRITICAL):
 --   - SKU 코드 형식 = CONCAT(product_code,'-',color,'-',size). color ∈ {BLK,WHT,NVY}, size ∈ {S,M,L} (04 시드 기준).
---     → startInTransit hook(inventoryService.increaseAvailable)이 findBySkuCode 로 SKU 를 조회하므로
---       유효한 sku_code 가 아니면 PRODUCT_SKU_NOT_FOUND 로 단계 전환이 롤백된다.
+--     → 창고 입고 확정(inventoryService.increaseOnHandAndAvailable)이 findBySkuCode 로 SKU 를 조회하므로
+--       유효한 sku_code 가 아니면 PRODUCT_SKU_NOT_FOUND 로 입고 확정이 롤백된다.
 --   - 발주 헤더 vendor = 품목 product 의 main_vendor 로 일치시킨다 (한 발주 = 한 거래처).
 --   - purchase_order_item 은 vendor_product_id 를 하드코딩하지 않고 (product_code + vendor) 로 SELECT 조회 →
 --     AUTO_INCREMENT 순서에 무관하게 항상 유효한 FK 를 얻는다.
